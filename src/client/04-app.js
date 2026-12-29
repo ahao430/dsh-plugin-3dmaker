@@ -107,8 +107,8 @@ function Studio3DAssistantPane({ visible, workspaceDir, templateId, sessionId, S
       h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
         [
           '在当前模型上加一对发光赛博翅膀，并换成黑金配色',
+          '切到高细分球体素模，用 Sculpt 雕刻笔刷捏出猫耳与五官并换红泥质感',
           '帮我直接创建一个 3D Q 版宇航员模型并渲染到左侧画布',
-          '加载魔法城堡模板，并在顶部加一个青色能量光环',
           '给当前模型写一个水晶折射 GLSL 着色器并直接应用',
         ].map((q, idx) => h('button', { key: idx, type: 'button', className: 'g3d-chip', style: { fontSize: 11.5, padding: '3px 8px' }, onClick: () => void sendText(q) }, q)),
       ),
@@ -491,36 +491,72 @@ function Studio3DPanel(props) {
     }).catch(() => {})
   }, [applySceneSpec])
 
-  // Poll host live-scene when Native AI Assistant tab is active so dsh3d_* tool calls update the 3D canvas immediately!
+  // Poll host live-scene when Native AI Assistant tab is active so dsh3d_* tool calls (scene + sculpt + material) update the 3D canvas immediately!
   useEffect(() => {
     if (tab !== 'ai') return undefined
     const timer = setInterval(() => {
       void apiGet(`/live-scene?since=${liveVersionRef.current}`).then(res => {
         if (!res?.changed) return
         liveVersionRef.current = Number(res.version || liveVersionRef.current)
-        if (res.scene?.parts?.length) {
-          applySceneSpec(res.scene, { syncHost: false })
-        }
-        if (res.material && typeof res.material === 'object') {
-          if (res.material.baseColor) setBaseColor(res.material.baseColor)
-          if (res.material.rimColor) setRimColor(res.material.rimColor)
-          if (res.material.metallic !== undefined) setMetallic(Number(res.material.metallic))
-          if (res.material.roughness !== undefined) setRoughness(Number(res.material.roughness))
-        }
-        if (res.shaderId) {
-          setShaderId(res.shaderId)
-          if (res.shaderId === 'custom' && res.customFrag) {
-            setCustomFrag(res.customFrag)
-            compileActiveShader(res.customFrag)
+        const events = Array.isArray(res.events) && res.events.length > 0
+          ? res.events
+          : (res.updatedBy === 'ai-tool' ? [{ type: 'scene', scene: res.scene, shaderId: res.shaderId, material: res.material, customFrag: res.customFrag }] : [])
+
+        let toastMsg = ''
+        for (const ev of events) {
+          if (ev.type === 'scene' && ev.scene?.parts?.length) {
+            pushUndo()
+            applySceneSpec(ev.scene, { syncHost: false })
+            toastMsg = `✨ AI 助手已实时更新 3D 模型「${ev.scene.title || '作品'}」`
+          } else if (ev.type === 'base_mesh' && ev.kind) {
+            pushUndo()
+            const m = createBaseMesh(ev.kind)
+            meshRef.current = m
+            if (ev.title) setModelName(ev.title)
+            else setModelName(m.name)
+            uploadMeshToGpu(m)
+            toastMsg = `🗿 AI 助手已切换 Sculpt 雕刻素模「${m.name}」`
+          } else if (ev.type === 'sculpt' && Array.isArray(ev.ops) && ev.ops.length > 0 && meshRef.current) {
+            pushUndo()
+            for (const op of ev.ops) {
+              const reps = Math.max(1, Math.min(8, Number(op.repeats || 1)))
+              for (let r = 0; r < reps; r++) {
+                sculptMeshStroke(meshRef.current, {
+                  hitPoint: op.hitPoint || [0, 0.5, 0.8],
+                  hitNormal: op.hitNormal || [0, 0.5, 0.8],
+                  brush: op.brush || 'draw',
+                  radius: Number(op.radius || 0.35),
+                  strength: Number(op.strength || 0.08),
+                  symmetryX: op.symmetryX !== false,
+                  paintRgb: hexToRgb01(op.paintColor || paintColor),
+                  grabDelta: op.grabDelta || [0, 0.15, 0],
+                })
+              }
+            }
+            uploadMeshToGpu(meshRef.current)
+            toastMsg = `🗿 AI 助手已执行 ${ev.ops.length} 步 Sculpt 雕刻笔刷`
+          }
+
+          if (ev.material && typeof ev.material === 'object') {
+            if (ev.material.baseColor) setBaseColor(ev.material.baseColor)
+            if (ev.material.rimColor) setRimColor(ev.material.rimColor)
+            if (ev.material.metallic !== undefined) setMetallic(Number(ev.material.metallic))
+            if (ev.material.roughness !== undefined) setRoughness(Number(ev.material.roughness))
+          }
+          if (ev.shaderId) {
+            setShaderId(ev.shaderId)
+            if (ev.shaderId === 'custom' && ev.customFrag) {
+              setCustomFrag(ev.customFrag)
+              compileActiveShader(ev.customFrag)
+            }
+            if (!toastMsg) toastMsg = `🎨 AI 助手已应用着色器：${ev.shaderId}`
           }
         }
-        if (res.updatedBy === 'ai-tool') {
-          notify(`✨ AI 助手已实时更新 3D 模型「${res.scene?.title || '作品'}」`)
-        }
+        if (toastMsg) notify(toastMsg)
       }).catch(() => {})
     }, 900)
     return () => clearInterval(timer)
-  }, [tab, applySceneSpec, compileActiveShader, notify])
+  }, [tab, applySceneSpec, compileActiveShader, pushUndo, uploadMeshToGpu, paintColor, notify])
 
   // Initialize WebGL + 60fps render loop
   useEffect(() => {

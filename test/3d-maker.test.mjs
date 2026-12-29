@@ -120,6 +120,8 @@ test('builtin templates & native dsh3d_* AI tools drive live 3D scene state', as
   assert.ok(registeredTools.has('dsh3d_load_template'))
   assert.ok(registeredTools.has('dsh3d_set_scene'))
   assert.ok(registeredTools.has('dsh3d_modify_parts'))
+  assert.ok(registeredTools.has('dsh3d_load_base_mesh'))
+  assert.ok(registeredTools.has('dsh3d_sculpt'))
   assert.ok(registeredTools.has('dsh3d_apply_material'))
 
   await registeredTools.get('dsh3d_load_template').execute({ templateId: 'castle' })
@@ -131,4 +133,14 @@ test('builtin templates & native dsh3d_* AI tools drive live 3D scene state', as
   })
   const after = JSON.parse((await registeredTools.get('dsh3d_get_scene').execute()).content[0].text)
   assert.equal(after.scene.parts.length, before.scene.parts.length + 1)
+
+  const baseRes = JSON.parse((await registeredTools.get('dsh3d_load_base_mesh').execute({ kind: 'sphere', shaderId: 'clay' })).content[0].text)
+  assert.equal(baseRes.ok, true)
+  assert.equal(baseRes.kind, 'sphere')
+
+  const sculptRes = JSON.parse((await registeredTools.get('dsh3d_sculpt').execute({
+    ops: [{ brush: 'draw', hitPoint: [0.4, 0.85, 0.05], hitNormal: [0.3, 1, 0], radius: 0.35, strength: 0.2, symmetryX: true, repeats: 2 }],
+  })).content[0].text)
+  assert.equal(sculptRes.ok, true)
+  assert.equal(sculptRes.opCount, 1)
 })

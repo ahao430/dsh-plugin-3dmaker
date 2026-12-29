@@ -22,10 +22,11 @@ const ROUTE_PREFIX = '/api/dsh-3dmaker'
 const ASSISTANT_CONTRACT = [
   '本会话是「3D 雕刻工坊 (dsh-plugin-3dmaker)」内嵌的专属 3D 实时建模与着色器 AI 助手。',
   '你的左侧就是实时可 360° 拖拽交互的 WebGL 3D 画布！当用户要求创建 3D 模型、加载模板、在当前模型/模板上增删改部件、换颜色/材质或应用 GLSL 着色器时：',
-  '1. **必须直接调用 `dsh3d_*` 工具**（`dsh3d_get_scene` / `dsh3d_load_template` / `dsh3d_set_scene` / `dsh3d_modify_parts` / `dsh3d_apply_material`），不要只回复代码或文字说明！调用工具后，左侧 3D 画布会立即渲染出可拖拽旋转的 3D 模型。',
-  '2. 如要在当前模板或模型上进一步修改，先调用 `dsh3d_get_scene` 查看现有部件，再调用 `dsh3d_modify_parts` 增量增删改部件或调用 `dsh3d_set_scene` 更新完整场景。',
-  '3. 图元形状支持：`sphere`、`box`、`cylinder`、`cone`、`torus`、`capsule`，坐标范围建议在 `[-1.3, 1.3]`，用 8~24 个精心定位、配色协调的部件拼搭出高辨识度 3D 造型。',
-  '4. 自定义 WebGL1 GLSL 片元着色器时，可用变量：`varying vec3 vNormal, vWorldPos, vColor;` 与 `uniform vec3 uBaseColor, uRimColor, uLightDir, uCamPos; uniform float uMetallic, uRoughness, uTime;`，请直接通过 `dsh3d_apply_material(shaderId="custom", customFrag=...)` 应用到画布上！',
+  '1. **必须直接调用 `dsh3d_*` 工具**（`dsh3d_get_scene` / `dsh3d_load_template` / `dsh3d_set_scene` / `dsh3d_modify_parts` / `dsh3d_load_base_mesh` / `dsh3d_sculpt` / `dsh3d_apply_material`），不要只回复代码或文字说明！调用工具后，左侧 3D 画布会立即渲染出可拖拽旋转的 3D 模型。',
+  '2. **拼搭建模/改模板**：先调用 `dsh3d_get_scene` 查看现有部件，再用 `dsh3d_load_template` / `dsh3d_modify_parts` / `dsh3d_set_scene` 生成或增量修改部件。',
+  '3. **Sculpt 雕刻精修**：当用户要求雕刻、捏造型、做有机曲面（如捏猫耳、凹陷眼窝、拉高花瓶、平滑圆润、局部顶点上色）时，可先调用 `dsh3d_load_base_mesh` 切换高细分素模（或在当前模型上直接雕刻），再调用 `dsh3d_sculpt` 下发 Sculpt 笔刷队列（`draw`/`carve`/`inflate`/`smooth`/`grab`/`pinch`/`paint`，支持 `symmetryX: true` 对称雕刻）。',
+  '4. 图元形状支持：`sphere`、`box`、`cylinder`、`cone`、`torus`、`capsule`，坐标范围建议在 `[-1.3, 1.3]`，用 8~24 个精心定位、配色协调的部件拼搭出高辨识度 3D 造型。',
+  '5. 自定义 WebGL1 GLSL 片元着色器时，可用变量：`varying vec3 vNormal, vWorldPos, vColor;` 与 `uniform vec3 uBaseColor, uRimColor, uLightDir, uCamPos; uniform float uMetallic, uRoughness, uTime;`，请直接通过 `dsh3d_apply_material(shaderId="custom", customFrag=...)` 应用到画布上！',
 ].join('\n')
 
 function parseQuery(req) {
@@ -103,19 +104,34 @@ export function apply(ctx) {
   const ownedSessions = new Set()
   let assistantMeta = { templateSessionId: '', sessionId: '', sessions: [] }
 
-  // Shared live 3D scene state synchronized between UI and Native AI Agent tools
+  // Shared live 3D scene & sculpt event queue synchronized between UI and Native AI Agent tools
   const liveState = {
     version: 1,
+    mode: 'create',
+    baseMeshKind: 'sphere',
     scene: cloneJson(BUILTIN_SCENE_TEMPLATES.robot),
     shaderId: BUILTIN_SCENE_TEMPLATES.robot.shaderId,
     material: cloneJson(BUILTIN_SCENE_TEMPLATES.robot.material),
     customFrag: '',
     updatedBy: 'init',
     updatedAt: new Date().toISOString(),
+    events: [],
   }
 
-  function commitLiveState(patch, updatedBy = 'ui') {
+  function pushLiveEvent(event, updatedBy = 'ai-tool') {
+    liveState.version += 1
+    liveState.updatedBy = updatedBy
+    liveState.updatedAt = new Date().toISOString()
+    if (updatedBy === 'ai-tool') {
+      liveState.events.push({ seq: liveState.version, updatedBy, ...event })
+      if (liveState.events.length > 60) liveState.events.splice(0, liveState.events.length - 60)
+    }
+    return liveState
+  }
+
+  function commitLiveState(patch, updatedBy = 'ui', eventType = 'scene') {
     if (patch.scene && Array.isArray(patch.scene.parts)) {
+      liveState.mode = 'create'
       liveState.scene = {
         title: String(patch.scene.title || liveState.scene?.title || 'AI 创作 3D 模型'),
         parts: patch.scene.parts.map((p, i) => normalizePart(p, i)),
@@ -126,10 +142,13 @@ export function apply(ctx) {
       liveState.material = { ...liveState.material, ...patch.material }
     }
     if (typeof patch.customFrag === 'string') liveState.customFrag = patch.customFrag
-    liveState.version += 1
-    liveState.updatedBy = updatedBy
-    liveState.updatedAt = new Date().toISOString()
-    return liveState
+    return pushLiveEvent({
+      type: eventType,
+      scene: eventType === 'scene' ? cloneJson(liveState.scene) : undefined,
+      shaderId: patch.shaderId || undefined,
+      material: patch.material ? cloneJson(patch.material) : undefined,
+      customFrag: typeof patch.customFrag === 'string' ? patch.customFrag : undefined,
+    }, updatedBy)
   }
 
   const metaReady = readJsonSafe(assistantMetaFile, null).then(disk => {
@@ -334,6 +353,124 @@ export function apply(ctx) {
     })
 
     reg({
+      name: 'dsh3d_load_base_mesh',
+      description: '切换左侧 3D 画布为高细分 Sculpt 雕刻素模（sphere 球体 / box 圆角方块 / torus 圆环 / cylinder 花瓶圆柱 / capsule 胶囊），便于后续调用 dsh3d_sculpt 进行精细雕刻。',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['sphere', 'box', 'torus', 'cylinder', 'capsule'], description: '素模类型' },
+          title: { type: 'string', description: '可选：作品名称' },
+          shaderId: { type: 'string', enum: ['pbr', 'clay', 'toon', 'hologram', 'normal', 'lava'] },
+          material: {
+            type: 'object',
+            properties: {
+              baseColor: { type: 'string' },
+              rimColor: { type: 'string' },
+              metallic: { type: 'number' },
+              roughness: { type: 'number' },
+            },
+          },
+        },
+        required: ['kind'],
+      },
+      async execute(args = {}) {
+        const valid = new Set(['sphere', 'box', 'torus', 'cylinder', 'capsule'])
+        const kind = valid.has(String(args.kind || '')) ? String(args.kind) : 'sphere'
+        liveState.mode = 'sculpt'
+        liveState.baseMeshKind = kind
+        if (args.shaderId) liveState.shaderId = String(args.shaderId)
+        if (args.material && typeof args.material === 'object') liveState.material = { ...liveState.material, ...args.material }
+        pushLiveEvent({
+          type: 'base_mesh',
+          kind,
+          title: args.title ? String(args.title) : undefined,
+          shaderId: args.shaderId || undefined,
+          material: args.material || undefined,
+        }, 'ai-tool')
+        return toolResult({
+          ok: true,
+          version: liveState.version,
+          kind,
+          message: `已在左侧画布加载高细分雕刻素模（${kind}），接下来可继续调用 dsh3d_sculpt 进行雕刻。`,
+        })
+      },
+    })
+
+    reg({
+      name: 'dsh3d_sculpt',
+      description: '调用内置 Sculpt 雕刻引擎，对当前 3D 网格执行一组雕刻笔刷操作（推拉 draw / 凹陷 carve / 膨胀 inflate / 平滑 smooth / 抓拉 grab / 捏合 pinch / 顶点上色 paint，支持 X 轴镜像对称），左侧 3D 画布实时变形并支持撤销。',
+      parameters: {
+        type: 'object',
+        properties: {
+          ops: {
+            type: 'array',
+            description: 'Sculpt 雕刻笔刷指令数组（坐标在半径约 1.0 的网格表面附近）',
+            items: {
+              type: 'object',
+              properties: {
+                brush: { type: 'string', enum: ['draw', 'carve', 'inflate', 'smooth', 'grab', 'pinch', 'paint'] },
+                hitPoint: { type: 'array', items: { type: 'number' }, description: '[x, y, z] 笔刷落点' },
+                hitNormal: { type: 'array', items: { type: 'number' }, description: '[nx, ny, nz] 推拉方向法线' },
+                grabDelta: { type: 'array', items: { type: 'number' }, description: '[dx, dy, dz] 仅 grab 笔刷使用' },
+                radius: { type: 'number', description: '笔刷半径 0.12~1.5' },
+                strength: { type: 'number', description: '笔刷强度 0.02~0.35' },
+                symmetryX: { type: 'boolean', description: '是否开启 X 轴对称雕刻（默认 true）' },
+                paintColor: { type: 'string', description: '仅 paint 笔刷使用，HEX 颜色' },
+                repeats: { type: 'number', description: '重复叠加次数 1~8' },
+              },
+              required: ['brush', 'hitPoint'],
+            },
+          },
+          shaderId: { type: 'string', enum: ['pbr', 'clay', 'toon', 'hologram', 'normal', 'lava'] },
+          material: {
+            type: 'object',
+            properties: {
+              baseColor: { type: 'string' },
+              rimColor: { type: 'string' },
+              metallic: { type: 'number' },
+              roughness: { type: 'number' },
+            },
+          },
+        },
+        required: ['ops'],
+      },
+      async execute(args = {}) {
+        const rawOps = Array.isArray(args.ops) ? args.ops : []
+        if (rawOps.length === 0) return toolResult({ ok: false, message: 'ops 雕刻笔刷指令不能为空' })
+        const brushes = new Set(['draw', 'carve', 'inflate', 'smooth', 'grab', 'pinch', 'paint'])
+        const vec3 = (arr, def) => (Array.isArray(arr) && arr.length >= 3
+          ? [Number(arr[0]) || 0, Number(arr[1]) || 0, Number(arr[2]) || 0]
+          : def)
+        const ops = rawOps.slice(0, 24).map(op => ({
+          brush: brushes.has(String(op?.brush || '')) ? String(op.brush) : 'draw',
+          hitPoint: vec3(op?.hitPoint, [0, 0.5, 0.8]),
+          hitNormal: vec3(op?.hitNormal, [0, 0.5, 0.8]),
+          grabDelta: vec3(op?.grabDelta, [0, 0.15, 0]),
+          radius: Math.max(0.08, Math.min(1.8, Number(op?.radius || 0.35))),
+          strength: Math.max(0.01, Math.min(0.4, Number(op?.strength || 0.08))),
+          symmetryX: op?.symmetryX !== false,
+          paintColor: /^#[0-9a-fA-F]{6}$/.test(String(op?.paintColor || '')) ? String(op.paintColor) : '#38bdf8',
+          repeats: Math.max(1, Math.min(8, Math.round(Number(op?.repeats || 1)))),
+        }))
+        liveState.mode = 'sculpt'
+        if (args.shaderId) liveState.shaderId = String(args.shaderId)
+        if (args.material && typeof args.material === 'object') liveState.material = { ...liveState.material, ...args.material }
+        pushLiveEvent({
+          type: 'sculpt',
+          ops,
+          shaderId: args.shaderId || undefined,
+          material: args.material || undefined,
+        }, 'ai-tool')
+        return toolResult({
+          ok: true,
+          version: liveState.version,
+          opCount: ops.length,
+          message: `已向左侧 3D 画布下发 ${ops.length} 步 Sculpt 雕刻笔刷指令并实时变形。`,
+        })
+      },
+    })
+
+    reg({
       name: 'dsh3d_apply_material',
       description: '切换实时 3D 画布的着色器（pbr/clay/toon/hologram/normal/lava/custom）、材质参数或自定义 WebGL1 GLSL 片元着色器代码。',
       parameters: {
@@ -357,7 +494,7 @@ export function apply(ctx) {
           shaderId: args.shaderId || undefined,
           material: Object.keys(matPatch).length ? matPatch : undefined,
           customFrag: typeof args.customFrag === 'string' ? args.customFrag : undefined,
-        }, 'ai-tool')
+        }, 'ai-tool', 'material')
         return toolResult({
           ok: true,
           version: liveState.version,
@@ -455,12 +592,14 @@ export function apply(ctx) {
       }
       const since = Number(parseQuery(req).get('since') || 0)
       if (since > 0 && since >= liveState.version) {
-        return sendJson(res, 200, { ok: true, changed: false, version: liveState.version })
+        return sendJson(res, 200, { ok: true, changed: false, version: liveState.version, events: [] })
       }
+      const events = since > 0 ? liveState.events.filter(ev => ev.seq > since) : liveState.events.slice(-1)
       sendJson(res, 200, {
         ok: true,
         changed: true,
         version: liveState.version,
+        events,
         scene: liveState.scene,
         shaderId: liveState.shaderId,
         material: liveState.material,

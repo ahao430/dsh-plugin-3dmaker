@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-3dmaker",
-  "version": "1.0.0",
-  "description": "3D modeling and sculpting studio for DeepSeek Harness: AI chat-to-3D creation, multi-image reference modeling, concept-art-to-3D workflow, real-time WebGL sculpting, custom GLSL shaders, 8 material presets, 360-degree orbit viewer, and OBJ/PNG export.",
+  "version": "1.1.0",
+  "description": "3D modeling and sculpting studio for DeepSeek Harness: 10 built-in 3D templates, AI chat-to-3D creation, live 3D preview & 7 dsh3d_* agent tools (including Sculpt brushes) in Native AI Assistant, multi-image reference modeling, concept-art-to-3D workflow, custom GLSL shaders, 8 material presets, 360-degree orbit viewer, and OBJ/PNG export.",
   "type": "module",
   "license": "MIT",
   "author": "ahao430",

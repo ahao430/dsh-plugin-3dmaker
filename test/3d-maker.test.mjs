@@ -6,7 +6,8 @@ import {
   createSubdividedTorus,
   exportMeshToObj,
 } from '../lib/mesh-math.js'
-import { BUILTIN_SCENE_TEMPLATES, runAi3dEdit } from '../lib/ai-3d.js'
+import { BUILTIN_SCENE_TEMPLATES, listTemplateSummaries, runAi3dEdit } from '../lib/ai-3d.js'
+import { apply as applyPlugin } from '../index.js'
 
 test('createSubdividedSphere & createSubdividedTorus generate valid geometry and unit normals', () => {
   const sphere = createSubdividedSphere(16, 24, 1.0)
@@ -69,17 +70,20 @@ test('runAi3dEdit supports both create mode scene generation/modification and sc
   assert.ok(sculpted.sculptOps.length >= 1)
   assert.equal(sculpted.shaderId, 'hologram')
 
-  // Verify multimodal image blocks are forwarded to DSH host LLM when images are passed
+  // Verify multimodal image blocks & DSH text-delta.text chunks are handled properly
   let seenBlocks = null
   const mockCtx = {
     get(name) {
+      if (name === 'agentDefaultModel') {
+        return { async currentSelection() { return { provider: 'mock', model: 'vision-1' } } }
+      }
       if (name === 'llm') {
         return {
-          async listProviders() { return [{ id: 'mock' }] },
-          async listModels() { return [{ id: 'vision-1' }] },
           async *stream({ messages }) {
             seenBlocks = messages[0].content
-            yield { type: 'text', text: JSON.stringify({ reply: '已看图建模', shaderId: 'pbr', scene: { title: '参考图作品', parts: [{ id: 'p1', name: '主体', shape: 'sphere', pos: [0, 0, 0], scale: [1, 1, 1], rot: [0, 0, 0], color: '#38bdf8' }] } }) }
+            const payload = JSON.stringify({ reply: '已看图建模', shaderId: 'pbr', scene: { title: '参考图作品', parts: [{ id: 'p1', name: '主体', shape: 'sphere', pos: [0, 0, 0], scale: [1, 1, 1], rot: [0, 0, 0], color: '#38bdf8' }] } })
+            yield { type: 'text-delta', text: payload.slice(0, 20) }
+            yield { type: 'text-delta', text: payload.slice(20) }
           },
         }
       }
@@ -97,4 +101,34 @@ test('runAi3dEdit supports both create mode scene generation/modification and sc
   })
   assert.equal(seenBlocks.filter(b => b.type === 'image').length, 2)
   assert.equal(imgRes.scene.title, '参考图作品')
+})
+
+test('builtin templates & native dsh3d_* AI tools drive live 3D scene state', async () => {
+  const summaries = listTemplateSummaries()
+  assert.ok(summaries.length >= 10)
+
+  const registeredTools = new Map()
+  const mockCtx = {
+    inject(deps, fn) {
+      if (deps.includes('tools')) {
+        fn({ tools: { register(t) { registeredTools.set(t.name, t) } } })
+      }
+    },
+  }
+  applyPlugin(mockCtx)
+  assert.ok(registeredTools.has('dsh3d_get_scene'))
+  assert.ok(registeredTools.has('dsh3d_load_template'))
+  assert.ok(registeredTools.has('dsh3d_set_scene'))
+  assert.ok(registeredTools.has('dsh3d_modify_parts'))
+  assert.ok(registeredTools.has('dsh3d_apply_material'))
+
+  await registeredTools.get('dsh3d_load_template').execute({ templateId: 'castle' })
+  const before = JSON.parse((await registeredTools.get('dsh3d_get_scene').execute()).content[0].text)
+  assert.equal(before.scene.title, BUILTIN_SCENE_TEMPLATES.castle.title)
+
+  await registeredTools.get('dsh3d_modify_parts').execute({
+    add: [{ id: 'flag', name: '旗帜', shape: 'cone', pos: [0, 1.4, 0], scale: [0.2, 0.3, 0.2], color: '#ef4444' }],
+  })
+  const after = JSON.parse((await registeredTools.get('dsh3d_get_scene').execute()).content[0].text)
+  assert.equal(after.scene.parts.length, before.scene.parts.length + 1)
 })

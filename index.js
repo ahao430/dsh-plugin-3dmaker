@@ -1,21 +1,31 @@
 /**
  * dsh-plugin-3dmaker · Host Entrypoint.
- * Zero third-party dependencies. Persists local 3D sculpt projects & hosts embedded AI Shader/Sculpt assistant.
+ * Zero third-party dependencies. Persists local 3D sculpt projects, hosts live 3D scene sync,
+ * and registers native DSH AI Agent tools (`dsh3d_*`) so the Native AI Assistant directly drives the live 3D canvas.
  */
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { BUILTIN_SCENE_TEMPLATES, generateConceptImage, resolveImageProvider, runAi3dEdit, saveLocalImageConfig } from './lib/ai-3d.js'
+import {
+  BUILTIN_SCENE_TEMPLATES,
+  generateConceptImage,
+  listTemplateSummaries,
+  resolveImageProvider,
+  runAi3dEdit,
+  saveLocalImageConfig,
+} from './lib/ai-3d.js'
 
 export const name = 'dsh-plugin-3dmaker'
 const ROUTE_PREFIX = '/api/dsh-3dmaker'
 
 const ASSISTANT_CONTRACT = [
-  '本会话是「3D 雕刻工坊 (dsh-plugin-3dmaker)」内嵌的专属 3D 建模与着色器 AI 助手。',
-  '1. 当用户需要自定义 GLSL 着色器效果（如水面、玻璃、玉石、赛博朋克、卡通描边、程序化大理石/木纹）时，直接给出可直接粘贴到片元着色器编辑框的 WebGL1 GLSL 代码。',
-  '2. 可用变量：`varying vec3 vNormal; varying vec3 vWorldPos; varying vec3 vColor;` 与 `uniform vec3 uBaseColor, uRimColor, uLightDir, uCamPos; uniform float uMetallic, uRoughness, uTime;`。',
-  '3. 当用户询问如何用 Sculpt 雕刻某类造型时，给出清晰的步骤（选素模、开启对称、推拉/抓拉/平滑/捏合笔刷顺序）。',
+  '本会话是「3D 雕刻工坊 (dsh-plugin-3dmaker)」内嵌的专属 3D 实时建模与着色器 AI 助手。',
+  '你的左侧就是实时可 360° 拖拽交互的 WebGL 3D 画布！当用户要求创建 3D 模型、加载模板、在当前模型/模板上增删改部件、换颜色/材质或应用 GLSL 着色器时：',
+  '1. **必须直接调用 `dsh3d_*` 工具**（`dsh3d_get_scene` / `dsh3d_load_template` / `dsh3d_set_scene` / `dsh3d_modify_parts` / `dsh3d_apply_material`），不要只回复代码或文字说明！调用工具后，左侧 3D 画布会立即渲染出可拖拽旋转的 3D 模型。',
+  '2. 如要在当前模板或模型上进一步修改，先调用 `dsh3d_get_scene` 查看现有部件，再调用 `dsh3d_modify_parts` 增量增删改部件或调用 `dsh3d_set_scene` 更新完整场景。',
+  '3. 图元形状支持：`sphere`、`box`、`cylinder`、`cone`、`torus`、`capsule`，坐标范围建议在 `[-1.3, 1.3]`，用 8~24 个精心定位、配色协调的部件拼搭出高辨识度 3D 造型。',
+  '4. 自定义 WebGL1 GLSL 片元着色器时，可用变量：`varying vec3 vNormal, vWorldPos, vColor;` 与 `uniform vec3 uBaseColor, uRimColor, uLightDir, uCamPos; uniform float uMetallic, uRoughness, uTime;`，请直接通过 `dsh3d_apply_material(shaderId="custom", customFrag=...)` 应用到画布上！',
 ].join('\n')
 
 function parseQuery(req) {
@@ -58,6 +68,31 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload))
 }
 
+function cloneJson(v) {
+  return JSON.parse(JSON.stringify(v))
+}
+
+function normalizePart(p, idx = 0) {
+  const shapes = new Set(['sphere', 'box', 'cylinder', 'cone', 'torus', 'capsule'])
+  const shape = shapes.has(String(p?.shape || '').toLowerCase()) ? String(p.shape).toLowerCase() : 'sphere'
+  const vec3 = (arr, def) => (Array.isArray(arr) && arr.length >= 3
+    ? [Number(arr[0]) || 0, Number(arr[1]) || 0, Number(arr[2]) || 0]
+    : def)
+  return {
+    id: String(p?.id || `part_${Date.now()}_${idx}`).trim(),
+    name: String(p?.name || `${shape}_${idx + 1}`).trim(),
+    shape,
+    pos: vec3(p?.pos, [0, 0, 0]),
+    scale: vec3(p?.scale, [0.35, 0.35, 0.35]),
+    rot: vec3(p?.rot, [0, 0, 0]),
+    color: /^#[0-9a-fA-F]{6}$/.test(String(p?.color || '')) ? String(p.color) : '#38bdf8',
+  }
+}
+
+function toolResult(payload) {
+  return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] }
+}
+
 export function apply(ctx) {
   const dshHome = process.env.DSH_HOME || path.join(homedir(), '.dsh')
   const dataDir = path.join(dshHome, 'dsh-3dmaker')
@@ -67,6 +102,35 @@ export function apply(ctx) {
 
   const ownedSessions = new Set()
   let assistantMeta = { templateSessionId: '', sessionId: '', sessions: [] }
+
+  // Shared live 3D scene state synchronized between UI and Native AI Agent tools
+  const liveState = {
+    version: 1,
+    scene: cloneJson(BUILTIN_SCENE_TEMPLATES.robot),
+    shaderId: BUILTIN_SCENE_TEMPLATES.robot.shaderId,
+    material: cloneJson(BUILTIN_SCENE_TEMPLATES.robot.material),
+    customFrag: '',
+    updatedBy: 'init',
+    updatedAt: new Date().toISOString(),
+  }
+
+  function commitLiveState(patch, updatedBy = 'ui') {
+    if (patch.scene && Array.isArray(patch.scene.parts)) {
+      liveState.scene = {
+        title: String(patch.scene.title || liveState.scene?.title || 'AI 创作 3D 模型'),
+        parts: patch.scene.parts.map((p, i) => normalizePart(p, i)),
+      }
+    }
+    if (patch.shaderId) liveState.shaderId = String(patch.shaderId)
+    if (patch.material && typeof patch.material === 'object') {
+      liveState.material = { ...liveState.material, ...patch.material }
+    }
+    if (typeof patch.customFrag === 'string') liveState.customFrag = patch.customFrag
+    liveState.version += 1
+    liveState.updatedBy = updatedBy
+    liveState.updatedAt = new Date().toISOString()
+    return liveState
+  }
 
   const metaReady = readJsonSafe(assistantMetaFile, null).then(disk => {
     if (disk && typeof disk === 'object') {
@@ -83,6 +147,227 @@ export function apply(ctx) {
     assistantMeta.sessions = Array.from(ownedSessions).slice(-20)
     await writeFileAtomic(assistantMetaFile, `${JSON.stringify(assistantMeta, null, 2)}\n`).catch(() => {})
   }
+
+  // Register Native DSH AI Agent tools so the Native AI Assistant can directly build/modify the live 3D canvas!
+  ctx.inject(['tools'], (toolsCtx) => {
+    const reg = (tool) => {
+      try { toolsCtx?.tools?.register?.(tool) } catch {}
+    }
+
+    reg({
+      name: 'dsh3d_get_scene',
+      description: '获取当前 3D 雕刻工坊画布上的实时场景 JSON（标题、所有部件、着色器与材质）以及内置预设模板列表。',
+      parameters: { type: 'object', properties: {} },
+      async execute() {
+        return toolResult({
+          ok: true,
+          version: liveState.version,
+          scene: liveState.scene,
+          shaderId: liveState.shaderId,
+          material: liveState.material,
+          availableTemplates: listTemplateSummaries(),
+        })
+      },
+    })
+
+    reg({
+      name: 'dsh3d_load_template',
+      description: '在实时 3D 画布中加载一个内置 3D 预设模板（robot/cat/rocket/island/castle/car/dragon/mecha/treehouse/sword），之后可继续调用 dsh3d_modify_parts 二次修改。',
+      parameters: {
+        type: 'object',
+        properties: {
+          templateId: {
+            type: 'string',
+            enum: Object.keys(BUILTIN_SCENE_TEMPLATES),
+            description: '模板 ID',
+          },
+        },
+        required: ['templateId'],
+      },
+      async execute(args = {}) {
+        const key = String(args.templateId || '').trim()
+        const tpl = BUILTIN_SCENE_TEMPLATES[key]
+        if (!tpl) {
+          return toolResult({ ok: false, message: `未知模板：${key}，可选：${Object.keys(BUILTIN_SCENE_TEMPLATES).join(', ')}` })
+        }
+        commitLiveState({ scene: cloneJson(tpl), shaderId: tpl.shaderId, material: cloneJson(tpl.material) }, 'ai-tool')
+        return toolResult({
+          ok: true,
+          version: liveState.version,
+          title: tpl.title,
+          partCount: tpl.parts.length,
+          message: `已在左侧 3D 画布实时加载模板「${tpl.title}」，用户现在可以直接 360° 拖拽预览。`,
+        })
+      },
+    })
+
+    reg({
+      name: 'dsh3d_set_scene',
+      description: '创建全新的 3D 模型或替换当前实时 3D 画布的完整场景（部件数组、着色器、材质）。调用后左侧 3D 画布立即更新，可直接 360° 拖拽展示。',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '3D 作品名称' },
+          parts: {
+            type: 'array',
+            description: '3D 部件列表（建议 8~24 个部件）',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                name: { type: 'string' },
+                shape: { type: 'string', enum: ['sphere', 'box', 'cylinder', 'cone', 'torus', 'capsule'] },
+                pos: { type: 'array', items: { type: 'number' } },
+                scale: { type: 'array', items: { type: 'number' } },
+                rot: { type: 'array', items: { type: 'number' } },
+                color: { type: 'string', description: 'HEX 颜色如 #38bdf8' },
+              },
+              required: ['shape', 'pos', 'scale'],
+            },
+          },
+          shaderId: { type: 'string', enum: ['pbr', 'clay', 'toon', 'hologram', 'normal', 'lava', 'custom'] },
+          material: {
+            type: 'object',
+            properties: {
+              baseColor: { type: 'string' },
+              rimColor: { type: 'string' },
+              metallic: { type: 'number' },
+              roughness: { type: 'number' },
+            },
+          },
+          customFrag: { type: 'string', description: '仅当 shaderId 为 custom 时传入 WebGL1 GLSL 片元着色器代码' },
+        },
+        required: ['parts'],
+      },
+      async execute(args = {}) {
+        const parts = Array.isArray(args.parts) ? args.parts : []
+        if (parts.length === 0) return toolResult({ ok: false, message: 'parts 不能为空' })
+        commitLiveState({
+          scene: { title: args.title || 'AI 创作 3D 模型', parts },
+          shaderId: args.shaderId || undefined,
+          material: args.material || undefined,
+          customFrag: typeof args.customFrag === 'string' ? args.customFrag : undefined,
+        }, 'ai-tool')
+        return toolResult({
+          ok: true,
+          version: liveState.version,
+          title: liveState.scene.title,
+          partCount: liveState.scene.parts.length,
+          message: `已在左侧 3D 画布实时渲染「${liveState.scene.title}」（共 ${liveState.scene.parts.length} 个部件），用户可直接拖拽 360° 查看。`,
+        })
+      },
+    })
+
+    reg({
+      name: 'dsh3d_modify_parts',
+      description: '在当前 3D 模型/模板的基础上增量修改：添加新部件(add)、按 id 更新现有部件属性(update)、或按 id 删除部件(remove)，并立即刷新左侧 3D 画布。',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '可选：更新作品名称' },
+          add: {
+            type: 'array',
+            description: '要新增的部件数组',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                name: { type: 'string' },
+                shape: { type: 'string', enum: ['sphere', 'box', 'cylinder', 'cone', 'torus', 'capsule'] },
+                pos: { type: 'array', items: { type: 'number' } },
+                scale: { type: 'array', items: { type: 'number' } },
+                rot: { type: 'array', items: { type: 'number' } },
+                color: { type: 'string' },
+              },
+            },
+          },
+          update: {
+            type: 'array',
+            description: '要修改的已有部件数组（必须包含 id，其余字段按需覆盖）',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                name: { type: 'string' },
+                shape: { type: 'string' },
+                pos: { type: 'array', items: { type: 'number' } },
+                scale: { type: 'array', items: { type: 'number' } },
+                rot: { type: 'array', items: { type: 'number' } },
+                color: { type: 'string' },
+              },
+              required: ['id'],
+            },
+          },
+          removeIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '要删除的部件 id 列表',
+          },
+        },
+      },
+      async execute(args = {}) {
+        const curParts = cloneJson(liveState.scene?.parts || [])
+        const removeSet = new Set(Array.isArray(args.removeIds) ? args.removeIds.map(String) : [])
+        let nextParts = curParts.filter(p => !removeSet.has(p.id))
+
+        if (Array.isArray(args.update)) {
+          for (const patch of args.update) {
+            const idx = nextParts.findIndex(p => p.id === patch?.id)
+            if (idx >= 0) nextParts[idx] = normalizePart({ ...nextParts[idx], ...patch }, idx)
+          }
+        }
+        if (Array.isArray(args.add)) {
+          for (let i = 0; i < args.add.length; i++) {
+            nextParts.push(normalizePart(args.add[i], nextParts.length + i))
+          }
+        }
+        commitLiveState({
+          scene: { title: args.title || liveState.scene?.title || 'AI 创作 3D 模型', parts: nextParts },
+        }, 'ai-tool')
+        return toolResult({
+          ok: true,
+          version: liveState.version,
+          partCount: liveState.scene.parts.length,
+          message: `已增量更新 3D 模型（当前共 ${liveState.scene.parts.length} 个部件），左侧画布已同步刷新。`,
+        })
+      },
+    })
+
+    reg({
+      name: 'dsh3d_apply_material',
+      description: '切换实时 3D 画布的着色器（pbr/clay/toon/hologram/normal/lava/custom）、材质参数或自定义 WebGL1 GLSL 片元着色器代码。',
+      parameters: {
+        type: 'object',
+        properties: {
+          shaderId: { type: 'string', enum: ['pbr', 'clay', 'toon', 'hologram', 'normal', 'lava', 'custom'] },
+          baseColor: { type: 'string' },
+          rimColor: { type: 'string' },
+          metallic: { type: 'number' },
+          roughness: { type: 'number' },
+          customFrag: { type: 'string' },
+        },
+      },
+      async execute(args = {}) {
+        const matPatch = {}
+        if (args.baseColor) matPatch.baseColor = String(args.baseColor)
+        if (args.rimColor) matPatch.rimColor = String(args.rimColor)
+        if (args.metallic !== undefined) matPatch.metallic = Number(args.metallic)
+        if (args.roughness !== undefined) matPatch.roughness = Number(args.roughness)
+        commitLiveState({
+          shaderId: args.shaderId || undefined,
+          material: Object.keys(matPatch).length ? matPatch : undefined,
+          customFrag: typeof args.customFrag === 'string' ? args.customFrag : undefined,
+        }, 'ai-tool')
+        return toolResult({
+          ok: true,
+          version: liveState.version,
+          shaderId: liveState.shaderId,
+          material: liveState.material,
+          message: `已将着色器与材质同步应用到左侧实时 3D 画布（shader=${liveState.shaderId}）。`,
+        })
+      },
+    })
+  })
 
   ctx.inject(['systemPrompt'], (promptCtx) => {
     promptCtx.effect(() => promptCtx.systemPrompt.section({
@@ -146,7 +431,10 @@ export function apply(ctx) {
       sendJson(res, 200, {
         ok: true,
         models,
-        defaultScene: BUILTIN_SCENE_TEMPLATES.robot,
+        defaultScene: liveState.scene,
+        liveVersion: liveState.version,
+        templates: listTemplateSummaries(),
+        templateMap: BUILTIN_SCENE_TEMPLATES,
         imageProvider: {
           configured: Boolean(imgProvider.apiKey),
           source: imgProvider.source,
@@ -156,6 +444,28 @@ export function apply(ctx) {
         assistantWorkspaceDir,
         assistantTemplateSessionId: assistantMeta.templateSessionId,
         assistantSessionId: assistantMeta.sessionId,
+      })
+    })
+
+    route('/live-scene', ['GET', 'POST'], async (req, res) => {
+      if (String(req.method || 'GET').toUpperCase() === 'POST') {
+        const body = await readJsonBody(req)
+        commitLiveState(body || {}, 'ui')
+        return sendJson(res, 200, { ok: true, version: liveState.version })
+      }
+      const since = Number(parseQuery(req).get('since') || 0)
+      if (since > 0 && since >= liveState.version) {
+        return sendJson(res, 200, { ok: true, changed: false, version: liveState.version })
+      }
+      sendJson(res, 200, {
+        ok: true,
+        changed: true,
+        version: liveState.version,
+        scene: liveState.scene,
+        shaderId: liveState.shaderId,
+        material: liveState.material,
+        customFrag: liveState.customFrag,
+        updatedBy: liveState.updatedBy,
       })
     })
 
@@ -169,7 +479,15 @@ export function apply(ctx) {
         history: Array.isArray(body?.history) ? body.history : [],
         images: Array.isArray(body?.images) ? body.images : [],
       })
-      sendJson(res, 200, { ok: true, ...result })
+      if (result.scene?.parts?.length || result.shaderId || result.material) {
+        commitLiveState({
+          scene: result.scene || undefined,
+          shaderId: result.shaderId || undefined,
+          material: result.material || undefined,
+          customFrag: result.customFrag || undefined,
+        }, 'ai-chat')
+      }
+      sendJson(res, 200, { ok: true, liveVersion: liveState.version, ...result })
     })
 
     route('/ai/image-config', 'POST', async (req, res) => {

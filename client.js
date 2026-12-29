@@ -31,11 +31,13 @@ window.__ModuleLoader__.load({
     .g3d-tab.active { background:rgba(6,182,212,0.14); color:#06b6d4; border-color:rgba(6,182,212,0.35); font-weight:500; }
     .g3d-right { display:flex; align-items:center; gap:6px; margin-left:auto; flex-wrap:wrap; }
 
-    .g3d-workspace { flex:1; min-height:0; display:grid; grid-template-columns:220px minmax(0, 1fr) 420px; overflow:hidden; }
-    .g3d-workspace.wide-chat { grid-template-columns:210px minmax(0, 1fr) 520px; }
-    @media (max-width:1100px) { .g3d-workspace { grid-template-columns:196px minmax(0, 1fr) 350px; } }
+    .g3d-workspace { flex:1; min-height:0; display:grid; grid-template-columns:236px minmax(0, 1fr) 420px; overflow:hidden; }
+    .g3d-workspace.wide-chat { grid-template-columns:220px minmax(0, 1fr) 520px; }
+    .g3d-workspace.ai-split { grid-template-columns:minmax(360px, 1fr) minmax(420px, 540px); }
+    @media (max-width:1100px) { .g3d-workspace { grid-template-columns:204px minmax(0, 1fr) 350px; } .g3d-workspace.ai-split { grid-template-columns:minmax(280px, 1fr) minmax(340px, 440px); } }
     .g3d-rail { border-right:1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.18)); padding:10px; overflow-y:auto; display:flex; flex-direction:column; gap:10px; background:var(--dsw-alias-bg-layer-1, rgba(128,128,128,0.03)); }
     .g3d-inspector { border-left:1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.18)); padding:12px; overflow-y:auto; display:flex; flex-direction:column; gap:10px; min-height:0; background:var(--dsw-alias-bg-layer-1, rgba(128,128,128,0.03)); }
+    .g3d-ai-dock { border-left:1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.18)); display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--dsw-alias-bg-base, #0f172a); }
 
     .g3d-stage { position:relative; min-width:0; min-height:0; background:radial-gradient(circle at 50% 42%, #1e293b 0%, #0b1120 100%); overflow:hidden; user-select:none; }
     .g3d-canvas { width:100%; height:100%; display:block; cursor:crosshair; }
@@ -81,7 +83,14 @@ window.__ModuleLoader__.load({
     .g3d-msg { padding:8px 11px; border-radius:8px; font-size:12.5px; line-height:1.5; word-break:break-word; }
     .g3d-msg-user { background:rgba(6,182,212,0.16); border:1px solid rgba(6,182,212,0.32); align-self:flex-end; max-width:90%; }
     .g3d-msg-ai { background:rgba(128,128,128,0.1); border:1px solid rgba(128,128,128,0.2); align-self:flex-start; max-width:96%; }
-    .g3d-part-item { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:4px 7px; border-radius:6px; border:1px solid rgba(128,128,128,0.18); font-size:11.5px; }
+    .g3d-part-item { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:4px 7px; border-radius:6px; border:1px solid rgba(128,128,128,0.18); font-size:11.5px; cursor:pointer; transition:border-color 0.14s, background 0.14s; }
+    .g3d-part-item:hover { border-color:rgba(6,182,212,0.5); }
+    .g3d-part-item.active { border-color:#06b6d4; background:rgba(6,182,212,0.14); font-weight:600; }
+    .g3d-part-editor { border-top:1px dashed rgba(128,128,128,0.28); padding-top:8px; margin-top:4px; display:flex; flex-direction:column; gap:6px; }
+    .g3d-tpl-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:5px; }
+    .g3d-tpl-btn { height:30px; padding:0 6px; border-radius:6px; border:1px solid var(--dsw-alias-border-l2, rgba(128,128,128,0.24)); background:transparent; color:inherit; font-size:11.5px; cursor:pointer; display:inline-flex; align-items:center; justify-content:flex-start; gap:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; user-select:none; }
+    .g3d-tpl-btn:hover { border-color:#06b6d4; color:#06b6d4; }
+    .g3d-tpl-btn.active { background:rgba(6,182,212,0.16); border-color:#06b6d4; color:#06b6d4; font-weight:600; }
     .g3d-ref-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
     .g3d-ref-card { position:relative; border:1px solid rgba(128,128,128,0.28); border-radius:8px; overflow:hidden; background:#0f172a; }
     .g3d-ref-card img { width:100%; height:112px; object-fit:contain; display:block; background:#0f172a; }
@@ -1077,14 +1086,15 @@ window.__ModuleLoader__.load({
         }
       }, [onNotify])
 
-      return h('div', { style: { display: visible ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 } },
-        h('div', { style: { padding: '8px 14px', borderBottom: '1px solid rgba(128,128,128,0.18)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+      return h('div', { className: 'g3d-ai-dock', style: { display: visible ? 'flex' : 'none' } },
+        h('div', { style: { padding: '8px 12px', borderBottom: '1px solid rgba(128,128,128,0.18)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
             [
-              '帮我写一个玻璃/水晶折射效果的 WebGL1 GLSL 片元着色器代码',
-              '帮我写一个青花瓷/大理石纹理的 GLSL 着色器',
-              '教我如何用雕刻笔刷精修一个 Q 版角色头像',
-            ].map((q, idx) => h('button', { key: idx, type: 'button', className: 'g3d-chip', onClick: () => void sendText(q) }, q)),
+              '在当前模型上加一对发光赛博翅膀，并换成黑金配色',
+              '帮我直接创建一个 3D Q 版宇航员模型并渲染到左侧画布',
+              '加载魔法城堡模板，并在顶部加一个青色能量光环',
+              '给当前模型写一个水晶折射 GLSL 着色器并直接应用',
+            ].map((q, idx) => h('button', { key: idx, type: 'button', className: 'g3d-chip', style: { fontSize: 11.5, padding: '3px 8px' }, onClick: () => void sendText(q) }, q)),
           ),
           h('button', { type: 'button', className: 'g3d-btn g3d-btn-xs', onClick: () => void boot(true) }, '新对话'),
         ),
@@ -1106,8 +1116,14 @@ window.__ModuleLoader__.load({
       const [savedModels, setSavedModels] = useState([])
       const [modelName, setModelName] = useState('Q版赛博小机器人')
 
-      // Create mode scene spec
+      // Create mode scene spec + templates + selected part inspector
       const [sceneSpec, setSceneSpec] = useState(null)
+      const [templates, setTemplates] = useState([])
+      const [templateMap, setTemplateMap] = useState({})
+      const [activeTemplateId, setActiveTemplateId] = useState('robot')
+      const [selectedPartId, setSelectedPartId] = useState('')
+      const liveVersionRef = useRef(0)
+      const addCounterRef = useRef(0)
 
       // Embedded live AI 3D chat + Multi-Image Reference & Concept Art state
       const [chatInput, setChatInput] = useState('')
@@ -1250,14 +1266,41 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      const applySceneSpec = useCallback((spec) => {
+      const syncLiveToHost = useCallback((patch) => {
+        void apiPost('/live-scene', patch).then(r => {
+          if (r?.version) liveVersionRef.current = Math.max(liveVersionRef.current, Number(r.version))
+        }).catch(() => {})
+      }, [])
+
+      const applySceneSpec = useCallback((spec, opts = {}) => {
         if (!spec || !Array.isArray(spec.parts)) return
         setSceneSpec(spec)
         if (spec.title) setModelName(spec.title)
         const mesh = buildSceneMesh(spec)
         meshRef.current = mesh
         uploadMeshToGpu(mesh)
-      }, [uploadMeshToGpu])
+        if (opts.syncHost !== false) {
+          syncLiveToHost({ scene: spec, shaderId: opts.shaderId, material: opts.material })
+        }
+      }, [uploadMeshToGpu, syncLiveToHost])
+
+      const loadTemplate = useCallback((tplId) => {
+        const tpl = templateMap[tplId]
+        if (!tpl) return
+        pushUndo()
+        setActiveTemplateId(tplId)
+        setSelectedPartId('')
+        const cloned = JSON.parse(JSON.stringify(tpl))
+        if (cloned.shaderId) setShaderId(cloned.shaderId)
+        if (cloned.material) {
+          if (cloned.material.baseColor) setBaseColor(cloned.material.baseColor)
+          if (cloned.material.rimColor) setRimColor(cloned.material.rimColor)
+          if (cloned.material.metallic !== undefined) setMetallic(Number(cloned.material.metallic))
+          if (cloned.material.roughness !== undefined) setRoughness(Number(cloned.material.roughness))
+        }
+        applySceneSpec(cloned, { shaderId: cloned.shaderId, material: cloned.material })
+        notify(`已加载模板「${cloned.title}」，可直接拖拽旋转或让 AI 二次改造`)
+      }, [templateMap, pushUndo, applySceneSpec, notify])
 
       const loadBaseMesh = useCallback((kind) => {
         pushUndo()
@@ -1369,8 +1412,9 @@ window.__ModuleLoader__.load({
 
           pushUndo()
 
+          if (res.liveVersion) liveVersionRef.current = Math.max(liveVersionRef.current, Number(res.liveVersion))
           if (res.scene && Array.isArray(res.scene.parts) && res.scene.parts.length > 0) {
-            applySceneSpec(res.scene)
+            applySceneSpec(res.scene, { syncHost: false })
           }
           if (Array.isArray(res.sculptOps) && res.sculptOps.length > 0 && meshRef.current) {
             for (const op of res.sculptOps) {
@@ -1414,19 +1458,53 @@ window.__ModuleLoader__.load({
         }
       }
 
-      // Bootstrap local models + default AI creation scene
+      // Bootstrap local models + templates + default AI creation scene
       useEffect(() => {
         void apiGet('/bootstrap').then(res => {
           setBoot(res)
           setSavedModels(res.models || [])
+          setTemplates(res.templates || [])
+          setTemplateMap(res.templateMap || {})
+          if (res.liveVersion) liveVersionRef.current = Number(res.liveVersion)
           if (res.imageProvider) {
             setImgCfgDraft(prev => ({ ...prev, baseUrl: res.imageProvider.baseUrl || prev.baseUrl, model: res.imageProvider.model || prev.model }))
           }
           if (res.defaultScene) {
-            applySceneSpec(res.defaultScene)
+            applySceneSpec(res.defaultScene, { syncHost: false })
           }
         }).catch(() => {})
       }, [applySceneSpec])
+
+      // Poll host live-scene when Native AI Assistant tab is active so dsh3d_* tool calls update the 3D canvas immediately!
+      useEffect(() => {
+        if (tab !== 'ai') return undefined
+        const timer = setInterval(() => {
+          void apiGet(`/live-scene?since=${liveVersionRef.current}`).then(res => {
+            if (!res?.changed) return
+            liveVersionRef.current = Number(res.version || liveVersionRef.current)
+            if (res.scene?.parts?.length) {
+              applySceneSpec(res.scene, { syncHost: false })
+            }
+            if (res.material && typeof res.material === 'object') {
+              if (res.material.baseColor) setBaseColor(res.material.baseColor)
+              if (res.material.rimColor) setRimColor(res.material.rimColor)
+              if (res.material.metallic !== undefined) setMetallic(Number(res.material.metallic))
+              if (res.material.roughness !== undefined) setRoughness(Number(res.material.roughness))
+            }
+            if (res.shaderId) {
+              setShaderId(res.shaderId)
+              if (res.shaderId === 'custom' && res.customFrag) {
+                setCustomFrag(res.customFrag)
+                compileActiveShader(res.customFrag)
+              }
+            }
+            if (res.updatedBy === 'ai-tool') {
+              notify(`✨ AI 助手已实时更新 3D 模型「${res.scene?.title || '作品'}」`)
+            }
+          }).catch(() => {})
+        }, 900)
+        return () => clearInterval(timer)
+      }, [tab, applySceneSpec, compileActiveShader, notify])
 
       // Initialize WebGL + 60fps render loop
       useEffect(() => {
@@ -1630,11 +1708,31 @@ window.__ModuleLoader__.load({
       const onPointerUp = () => { pointerRef.current.down = false; pointerRef.current.mode = '' }
       const onWheel = (e) => { e.preventDefault(); camRef.current.distance = Math.max(1.6, Math.min(8.5, camRef.current.distance + e.deltaY * 0.0025)) }
 
-      const updatePartColor = (partId, color) => {
+      const updatePart = (partId, patch) => {
         if (!sceneSpec) return
-        pushUndo()
-        const next = { ...sceneSpec, parts: sceneSpec.parts.map(p => (p.id === partId ? { ...p, color } : p)) }
+        const next = { ...sceneSpec, parts: sceneSpec.parts.map(p => (p.id === partId ? { ...p, ...patch } : p)) }
         applySceneSpec(next)
+      }
+
+      const updatePartColor = (partId, color) => {
+        pushUndo()
+        updatePart(partId, { color })
+      }
+
+      const duplicatePart = (partId) => {
+        if (!sceneSpec) return
+        const src = sceneSpec.parts.find(p => p.id === partId)
+        if (!src) return
+        pushUndo()
+        const copy = {
+          ...JSON.parse(JSON.stringify(src)),
+          id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          name: `${src.name || src.shape} 副本`,
+          pos: [Number((src.pos[0] + 0.45).toFixed(2)), src.pos[1], src.pos[2]],
+        }
+        applySceneSpec({ ...sceneSpec, parts: [...sceneSpec.parts, copy] })
+        setSelectedPartId(copy.id)
+        notify(`已复制部件「${copy.name}」`)
       }
 
       const removePart = (partId) => {
@@ -1642,16 +1740,40 @@ window.__ModuleLoader__.load({
         pushUndo()
         const next = { ...sceneSpec, parts: sceneSpec.parts.filter(p => p.id !== partId) }
         applySceneSpec(next)
+        if (selectedPartId === partId) setSelectedPartId('')
       }
 
       const addPrimitivePart = (shape) => {
         pushUndo()
         const base = sceneSpec || { title: modelName, parts: [] }
-        const next = {
-          ...base,
-          parts: [...base.parts, { id: `p_${Date.now()}`, name: `${shape}部件`, shape, pos: [0, 0.9, 0], scale: [0.35, 0.35, 0.35], rot: [0, 0, 0], color: '#38bdf8' }],
+        const shapeNames = { sphere: '球体', box: '方块', cylinder: '圆柱', cone: '圆锥', torus: '圆环', capsule: '胶囊' }
+        const visibleSlots = [
+          [1.18, 0.35, 0],
+          [-1.18, 0.35, 0],
+          [0, 1.52, 0],
+          [0, 0.35, 1.18],
+          [0.92, 1.22, 0.42],
+          [-0.92, 1.22, 0.42],
+          [0.92, -0.45, 0.72],
+          [-0.92, -0.45, 0.72],
+        ]
+        const palette = ['#22d3ee', '#facc15', '#f472b6', '#a855f7', '#34d399', '#fb923c']
+        const idx = addCounterRef.current++
+        const pos = visibleSlots[idx % visibleSlots.length]
+        const color = palette[idx % palette.length]
+        const newPart = {
+          id: `p_${Date.now()}_${idx}`,
+          name: `${shapeNames[shape] || shape}#${idx + 1}`,
+          shape,
+          pos: [...pos],
+          scale: [0.36, 0.36, 0.36],
+          rot: [0, 0, 0],
+          color,
         }
+        const next = { ...base, parts: [...base.parts, newPart] }
         applySceneSpec(next)
+        setSelectedPartId(newPart.id)
+        notify(`已添加「${newPart.name}」到模型外侧，可在下方微调位置与大小`)
       }
 
       const handleSaveModel = async () => {
@@ -1727,12 +1849,14 @@ window.__ModuleLoader__.load({
 
       const setViewAngle = (yaw, pitch) => { camRef.current.yaw = yaw; camRef.current.pitch = pitch; setAutoRotate(false) }
 
+      const selectedPart = (sceneSpec?.parts || []).find(p => p.id === selectedPartId) || null
+
       const quickPrompts = studioMode === 'create'
         ? [
-          '建一个 Q 版赛博小机器人',
-          '做一个可爱的 Q 版卡通招财猫',
-          '建一个赛博浮空水晶岛',
-          '给当前模型加一个金色皇冠',
+          '给当前模型加一对赛博翅膀',
+          '给当前模型戴上金色皇冠',
+          '给当前模型加一个展示底座',
+          '把当前模型改成赛博黑金配色',
           '换成全息霓虹着色器',
         ]
         : [
@@ -1776,21 +1900,26 @@ window.__ModuleLoader__.load({
           ),
         ),
 
-        h(Studio3DAssistantPane, {
-          visible: tab === 'ai',
-          workspaceDir: boot?.assistantWorkspaceDir || '',
-          templateId: boot?.assistantTemplateSessionId || '',
-          sessionId: boot?.assistantSessionId || '',
-          SessionProvider,
-          renderSlot,
-          onNotify: notify,
-        }),
-
-        h('div', { className: `g3d-workspace ${wideChat ? 'wide-chat' : ''}`, style: { display: tab === 'studio' ? 'grid' : 'none' } },
-          // ===== LEFT RAIL: Adapts to Create Mode vs Sculpt Mode =====
-          h('div', { className: 'g3d-rail' },
+        h('div', { className: `g3d-workspace ${tab === 'ai' ? 'ai-split' : (wideChat ? 'wide-chat' : '')}` },
+          // ===== LEFT RAIL: Adapts to Create Mode vs Sculpt Mode (hidden in Native AI split-view) =====
+          h('div', { className: 'g3d-rail', style: { display: tab === 'studio' ? 'flex' : 'none' } },
             studioMode === 'create'
               ? h(React.Fragment, null,
+                h('div', { className: 'g3d-sec' },
+                  h('div', { className: 'g3d-sec-title' },
+                    h('span', null, `📦 预设模型模板 (${templates.length})`),
+                  ),
+                  h('div', { className: 'g3d-tpl-grid' },
+                    templates.map(tpl => h('button', {
+                      key: tpl.id,
+                      type: 'button',
+                      className: `g3d-tpl-btn ${activeTemplateId === tpl.id ? 'active' : ''}`,
+                      title: `${tpl.title}（${tpl.partCount}个部件）`,
+                      onClick: () => loadTemplate(tpl.id),
+                    }, h('span', null, tpl.icon), h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, tpl.title.replace(/^Q版/, '')))),
+                  ),
+                ),
+
                 h('div', { className: 'g3d-sec' },
                   h('div', { className: 'g3d-sec-title' }, '快速添加图元部件'),
                   h('div', { className: 'g3d-brush-grid' },
@@ -1812,16 +1941,78 @@ window.__ModuleLoader__.load({
                 ),
 
                 h('div', { className: 'g3d-sec' },
-                  h('div', { className: 'g3d-sec-title' }, `部件清单 (${sceneSpec?.parts?.length || 0})`),
+                  h('div', { className: 'g3d-sec-title' },
+                    h('span', null, `部件清单 (${sceneSpec?.parts?.length || 0})`),
+                    h('span', { className: 'g3d-sub' }, '点击微调'),
+                  ),
                   (sceneSpec?.parts || []).length === 0
-                    ? h('span', { className: 'g3d-sub' }, '在右侧 AI 对话框输入想要创作的 3D 造型')
-                    : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 300, overflowY: 'auto' } },
-                      sceneSpec.parts.map(pt => h('div', { key: pt.id, className: 'g3d-part-item' },
+                    ? h('span', { className: 'g3d-sub' }, '选择上方模板或在右侧 AI 对话创作')
+                    : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' } },
+                      sceneSpec.parts.map(pt => h('div', {
+                        key: pt.id,
+                        className: `g3d-part-item ${selectedPartId === pt.id ? 'active' : ''}`,
+                        onClick: () => setSelectedPartId(pt.id === selectedPartId ? '' : pt.id),
+                      },
                         h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 } }, pt.name || pt.shape),
-                        h('input', { type: 'color', value: pt.color || '#e2e8f0', onChange: e => updatePartColor(pt.id, e.target.value), style: { width: 22, height: 18, border: 'none', padding: 0, background: 'transparent' } }),
-                        h('button', { type: 'button', className: 'g3d-btn g3d-btn-xs', onClick: () => removePart(pt.id) }, '×'),
+                        h('input', {
+                          type: 'color',
+                          value: pt.color || '#e2e8f0',
+                          onClick: e => e.stopPropagation(),
+                          onChange: e => updatePartColor(pt.id, e.target.value),
+                          style: { width: 22, height: 18, border: 'none', padding: 0, background: 'transparent' },
+                        }),
+                        h('button', {
+                          type: 'button',
+                          className: 'g3d-btn g3d-btn-xs',
+                          onClick: e => { e.stopPropagation(); removePart(pt.id) },
+                        }, '×'),
                       )),
                     ),
+                  selectedPart
+                    ? h('div', { className: 'g3d-part-editor' },
+                      h('div', { className: 'g3d-sec-title' },
+                        h('span', { style: { color: '#06b6d4' } }, `微调：${selectedPart.name}`),
+                        h('button', { type: 'button', className: 'g3d-btn g3d-btn-xs', onClick: () => duplicatePart(selectedPart.id) }, '复制'),
+                      ),
+                      [
+                        ['位置 X', 0, -1.8, 1.8],
+                        ['位置 Y', 1, -1.6, 1.8],
+                        ['位置 Z', 2, -1.8, 1.8],
+                      ].map(([lbl, axis, minV, maxV]) => h('div', { key: lbl, className: 'g3d-slider-row' },
+                        h('div', { className: 'g3d-slider-head' }, h('span', null, lbl), h('span', null, Number(selectedPart.pos[axis] || 0).toFixed(2))),
+                        h('input', {
+                          className: 'g3d-range',
+                          type: 'range',
+                          min: minV,
+                          max: maxV,
+                          step: 0.05,
+                          value: Number(selectedPart.pos[axis] || 0),
+                          onChange: e => {
+                            const np = [...selectedPart.pos]
+                            np[axis] = Number(e.target.value)
+                            updatePart(selectedPart.id, { pos: np })
+                          },
+                        }),
+                      )),
+                      h('div', { className: 'g3d-slider-row' },
+                        h('div', { className: 'g3d-slider-head' }, h('span', null, '整体大小'), h('span', null, Number(selectedPart.scale[0] || 0.35).toFixed(2))),
+                        h('input', {
+                          className: 'g3d-range',
+                          type: 'range',
+                          min: 0.08,
+                          max: 1.5,
+                          step: 0.04,
+                          value: Number(selectedPart.scale[0] || 0.35),
+                          onChange: e => {
+                            const v = Number(e.target.value)
+                            const cur = selectedPart.scale || [0.35, 0.35, 0.35]
+                            const ratio = (cur[0] || 0.35) > 0.01 ? v / (cur[0] || 0.35) : 1
+                            updatePart(selectedPart.id, { scale: [v, Number((cur[1] * ratio).toFixed(2)), Number((cur[2] * ratio).toFixed(2))] })
+                          },
+                        }),
+                      ),
+                    )
+                    : null,
                 ),
               )
               : h(React.Fragment, null,
@@ -1931,8 +2122,8 @@ window.__ModuleLoader__.load({
             ),
           ),
 
-          // ===== RIGHT INSPECTOR: Live AI Chat + Materials & Shaders =====
-          h('div', { className: 'g3d-inspector' },
+          // ===== RIGHT INSPECTOR: Live AI Chat + Materials & Shaders (hidden in Native AI split-view) =====
+          h('div', { className: 'g3d-inspector', style: { display: tab === 'studio' ? 'flex' : 'none' } },
             h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
               h('div', { className: 'g3d-brush-grid', style: { flex: 1 } },
                 h('button', { type: 'button', className: `g3d-brush-btn ${inspectorTab === 'chat' ? 'active' : ''}`, onClick: () => setInspectorTab('chat') }, '💬 AI 对话 & 参考图'),
@@ -2090,6 +2281,17 @@ window.__ModuleLoader__.load({
                 ),
               ),
           ),
+
+          // ===== NATIVE AI ASSISTANT DOCK (Split-View beside the live 360° 3D Canvas!) =====
+          h(Studio3DAssistantPane, {
+            visible: tab === 'ai',
+            workspaceDir: boot?.assistantWorkspaceDir || '',
+            templateId: boot?.assistantTemplateSessionId || '',
+            sessionId: boot?.assistantSessionId || '',
+            SessionProvider,
+            renderSlot,
+            onNotify: notify,
+          }),
         ),
 
         toast ? h('div', { className: 'g3d-toast' }, toast) : null,
